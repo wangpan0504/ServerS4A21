@@ -152,27 +152,6 @@ namespace DfoServer.Game.Inventory
             return true;
         }
 
-        internal static bool TryUpgradePersonalCargo(
-            InventoryService inventory,
-            out ushort newListParam16,
-            out byte errorCode)
-        {
-            newListParam16 = 0;
-            errorCode = 0;
-            if (inventory == null)
-                return false;
-
-            var current = NormalizePersonalCargoCapacity(inventory.Cargo.Capacity);
-            if (!TryGetNextPersonalCargoTier(current, out newListParam16))
-            {
-                errorCode = 0x13;
-                return false;
-            }
-
-            inventory.SetListParam16(InventoryListType.PersonalCargo, newListParam16);
-            return true;
-        }
-
         internal static bool TryUsePersonalCargoUpgradeTicket(
             InventoryService inventory,
             InventoryListType listType,
