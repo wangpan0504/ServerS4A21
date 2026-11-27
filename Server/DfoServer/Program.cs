@@ -108,6 +108,7 @@ namespace DfoServer
             ("--selftest-character-level-up-reward", SelfTests.CharacterLevelUpRewardSelfTest.Run),
             ("--selftest-growup-change", SelfTests.GrowupChangeSelfTest.Run),
             ("--selftest-cargo-transport-stone", SelfTests.CargoTransportStoneSelfTest.Run),
+            ("--selftest-personal-cargo-upgrade-ticket", SelfTests.PersonalCargoUpgradeTicketSelfTest.Run),
             ("--selftest-dye-item", SelfTests.DyeItemSelfTest.Run),
             ("--selftest-item-purchase-limit", SelfTests.ItemPurchaseLimitSelfTest.Run),
             ("--selftest-lottery-item", SelfTests.LotteryItemSelfTest.Run),

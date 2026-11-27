@@ -858,29 +858,80 @@ namespace DfoServer.Network.Handlers
         public async Task Handle_UPGRADE_CARGO(EnhancedClientSession session, GamePacketHeader header, byte[] body)
         {
             var (cid, aid) = ResolveOwner(session);
-            ushort newListParam16;
-            byte errorCode;
-            newListParam16 = 0;
-            errorCode = 0x13;
-            var ok = TryGetOwnedInventoryLease(session, cid, out var lease)
-                && OnlineInventoryMutationCommitCoordinator.TryCommit(
-                    lease,
-                    "personal-cargo-upgrade",
-                    (connection, transaction) => InventoryCargoRuntimeService.TryUpgradePersonalCargo(
-                        lease.Inventory,
-                        out newListParam16,
-                        out errorCode));
+            const byte errorCode = 0x13;
 
-            if (!ok)
+            // 实机证据（2026-11-27）：0x0198 body 固定 2 字节 Int16LE Main 槽位（6B-00=107），
+            // 没有 listType 也没有物品 ID；槽内物品由服务端按 [upgrade cargo] 券规则识别。
+            if (body == null || body.Length != 2)
             {
-                await session.SendPacketAsync(GamePacketEnvelopeBuilder.Build(0x01, header.type, new byte[] { 0x00, errorCode }));
-                FileLogger.Log($"[{ProtocolName}] UPGRADE_CARGO: failed cid={cid} aid={aid} error=0x{errorCode:X2} rawBody({body?.Length ?? 0}B)={(body != null ? BitConverter.ToString(body) : "null")}");
+                await SendUpgradeCargoFailureAsync(
+                    session, header.type, cid, aid, errorCode, body, "malformed-body", null);
+                return;
+            }
+
+            var slotIndex = BitConverter.ToInt16(body, 0);
+            if (!TryGetOwnedInventoryLease(session, cid, out var lease))
+            {
+                await SendUpgradeCargoFailureAsync(
+                    session, header.type, cid, aid, errorCode, body, "lease-missing", null);
+                return;
+            }
+
+            PersonalCargoUpgradeTicketResult result = null;
+            var applyInvoked = false;
+            var committed = OnlineInventoryMutationCommitCoordinator.TryCommit(
+                lease,
+                "personal-cargo-upgrade",
+                (connection, transaction) =>
+                {
+                    applyInvoked = true;
+                    return InventoryCargoRuntimeService.TryUsePersonalCargoUpgradeTicket(
+                            lease.Inventory,
+                            InventoryListType.Main,
+                            slotIndex,
+                            expectedItemTemplateId: 0,
+                            out result)
+                        && result.Handled
+                        && result.Success;
+                });
+
+            if (!committed)
+            {
+                // 业务失败与提交失败要分开：申请已生效(Success)却未提交也是提交失败。
+                var reason = !applyInvoked || result == null || result.Success
+                    ? "commit-failed"
+                    : $"status={result.Status}";
+                await SendUpgradeCargoFailureAsync(
+                    session, header.type, cid, aid, errorCode, body, reason, result);
                 return;
             }
 
             await session.SendPacketAsync(GamePacketEnvelopeBuilder.Build(0x01, header.type, new byte[] { 0x01 }));
+            if (result.ConsumedItem != null)
+                await _refresh.SendUpdateItemList(session, result.ConsumedItem.ListType, result.ConsumedItem.SlotIndex);
             await _refresh.SendItemListRefresh(session, InventoryListType.PersonalCargo);
-            FileLogger.Log($"[{ProtocolName}] UPGRADE_CARGO: cid={cid} aid={aid} personalCargoListParam16={newListParam16} rawBody({body?.Length ?? 0}B)={(body != null ? BitConverter.ToString(body) : "null")}");
+            FileLogger.Log($"[{ProtocolName}] UPGRADE_CARGO: cid={cid} aid={aid} item=0x{result.ItemTemplateId:X8} slot={slotIndex} personalCargo={result.PreviousListParam16}->{result.NewListParam16} remaining={result.ConsumedItem?.RemainingStackCount ?? 0}");
+        }
+
+        private async Task SendUpgradeCargoFailureAsync(
+            EnhancedClientSession session,
+            ushort responseType,
+            int characterId,
+            int accountId,
+            byte errorCode,
+            byte[] body,
+            string reason,
+            PersonalCargoUpgradeTicketResult result)
+        {
+            await session.SendPacketAsync(GamePacketEnvelopeBuilder.Build(
+                0x01,
+                responseType,
+                new byte[] { 0x00, errorCode }));
+            FileLogger.Log(
+                $"[{ProtocolName}] UPGRADE_CARGO: failed cid={characterId} aid={accountId} reason={reason} "
+                + $"item=0x{result?.ItemTemplateId ?? 0:X8} slot={result?.SlotIndex ?? -1} "
+                + $"capacity={result?.PreviousListParam16 ?? 0} error=0x{errorCode:X2} "
+                + $"rawBody({body?.Length ?? 0}B)={(body != null ? BitConverter.ToString(body) : "null")}");
         }
 
         // 本次购买扣除的全部材料槽：第一对在主 result 的 CostItem* 字段，
